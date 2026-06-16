@@ -152,6 +152,10 @@ macro_rules! cfg_io_driver {
             #[cfg(any(
                 feature = "net",
                 all(unix, feature = "process"),
+                // FIREBOX (ESV): the wasi process arm uses the io driver (PollEvented)
+                // for async child pipes, exactly like the unix arm. No signal arm —
+                // exit is detected via proc_join, not SIGCHLD.
+                all(target_os = "wasi", target_env = "p1", feature = "process"),
                 all(unix, feature = "signal"),
                 all(
                     tokio_unstable,
@@ -164,6 +168,10 @@ macro_rules! cfg_io_driver {
             #[cfg_attr(docsrs, doc(cfg(any(
                 feature = "net",
                 all(unix, feature = "process"),
+                // FIREBOX (ESV): the wasi process arm uses the io driver (PollEvented)
+                // for async child pipes, exactly like the unix arm. No signal arm —
+                // exit is detected via proc_join, not SIGCHLD.
+                all(target_os = "wasi", target_env = "p1", feature = "process"),
                 all(unix, feature = "signal"),
                 all(
                     tokio_unstable,
@@ -184,6 +192,10 @@ macro_rules! cfg_io_driver_impl {
             #[cfg(any(
                 feature = "net",
                 all(unix, feature = "process"),
+                // FIREBOX (ESV): the wasi process arm uses the io driver (PollEvented)
+                // for async child pipes, exactly like the unix arm. No signal arm —
+                // exit is detected via proc_join, not SIGCHLD.
+                all(target_os = "wasi", target_env = "p1", feature = "process"),
                 all(unix, feature = "signal"),
                 all(
                     tokio_unstable,
@@ -204,6 +216,10 @@ macro_rules! cfg_not_io_driver {
             #[cfg(not(any(
                 feature = "net",
                 all(unix, feature = "process"),
+                // FIREBOX (ESV): the wasi process arm uses the io driver (PollEvented)
+                // for async child pipes, exactly like the unix arm. No signal arm —
+                // exit is detected via proc_join, not SIGCHLD.
+                all(target_os = "wasi", target_env = "p1", feature = "process"),
                 all(unix, feature = "signal"),
                 all(
                     tokio_unstable,
@@ -391,18 +407,30 @@ macro_rules! cfg_net_windows {
     }
 }
 
+// FIREBOX (ESV): `process` was gated OFF on all of `target_os = "wasi"` because the
+// only `imp` was the unix SIGCHLD-reactor backend. Firebox supplies a wasi `imp`
+// (`src/process/wasix.rs`) over `proc_join`, so flip the gate to admit the firebox
+// `(wasi, p1)` triple. wasm32-unknown-unknown (a browser, no process model) stays
+// excluded. RETIREMENT: reverts to plain `not(target_os = "wasi")` when upstream
+// tokio gains a wasip1 process backend.
 macro_rules! cfg_process {
     ($($item:item)*) => {
         $(
             #[cfg(feature = "process")]
             #[cfg_attr(docsrs, doc(cfg(feature = "process")))]
             #[cfg(not(loom))]
-            #[cfg(not(target_os = "wasi"))]
+            #[cfg(any(not(target_os = "wasi"), target_env = "p1"))]
             $item
         )*
     }
 }
 
+// NOTE (ESV): `cfg_process_driver!` stays UNIX-ONLY. It pulls
+// `runtime::process::Driver` — the SIGCHLD orphan-reaping signal driver — which is
+// pure unix machinery. The firebox wasi process arm (`process/wasix.rs`) detects exit
+// via `proc_join`/`spawn_blocking` and needs NO runtime process driver, so the wasi
+// triple deliberately does NOT enter this gate (the generic `cfg_process!` code that
+// uses `imp` is what the wasi arm enables).
 macro_rules! cfg_process_driver {
     ($($item:item)*) => {
         #[cfg(unix)]
@@ -700,10 +728,24 @@ macro_rules! cfg_not_wasi {
     }
 }
 
+// FIREBOX net arm (CN8 / PE1 verdict A): upstream tokio gates its net constructors
+// (`TcpStream::connect`, `TcpSocket`, `TcpListener::bind`, `to_socket_addrs`, UDP)
+// behind `cfg_not_wasip1!` because mio's wasip1 backend is accept-only — it has no
+// `connect`/`bind` (the standard `wasi` crate's preview1 ABI lacks `sock_connect`).
+//
+// Firebox's vendored mio fork ADDS a wasip1 `connect`/`bind` over `std::net` (which
+// firebox routes through the `wasix_32v1` socket ABI). So tokio's TCP net constructors
+// CAN compile and run on `(wasi, p1)` under firebox. We flip `cfg_not_wasip1!` to a
+// no-op so the gated items compile on the firebox triple too. (UDP, which firebox's
+// mio arm does NOT yet back, stays gated by an explicit attribute at its single use
+// site in `src/net/mod.rs` — see the note there.)
+//
+// RETIREMENT: drops out the moment mio supports wasip1 client sockets upstream
+// (tokio gates these *because* mio's did). Until then it rides the codex
+// `[patch.crates-io]` graph alongside the mio/socket2/libc forks.
 macro_rules! cfg_not_wasip1 {
     ($($item:item)*) => {
         $(
-            #[cfg(not(all(target_os = "wasi", target_env = "p1")))]
             $item
         )*
     }

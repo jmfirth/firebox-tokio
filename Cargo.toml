@@ -108,6 +108,11 @@ net = [
 process = [
     "bytes",
     "libc",
+    # FIREBOX (ESV): the wasi process arm uses the `wasi` crate for
+    # `fd_fdstat_set_flags` (nonblocking pipe fds). Optional dep; only present on
+    # `target_os = "wasi"`, a no-op for every other target. Pairs with the
+    # cfg_process! flip below.
+    "wasi",
     "mio/os-poll",
     "mio/os-ext",
     "mio/net",
@@ -897,7 +902,15 @@ optional = true
 [target.'cfg(all(tokio_unstable, target_os = "linux"))'.dev-dependencies.backtrace]
 version = "0.3.58"
 
-[target.'cfg(any(not(target_family = "wasm"), all(target_os = "wasi", not(target_env = "p1"))))'.dependencies.socket2]
+# FIREBOX net arm (CN8 / PE1 verdict A): upstream excludes the `(wasi, p1)` triple
+# from the socket2 dependency because mio's wasip1 backend was accept-only, so
+# `TcpSocket` (which wraps `socket2::Socket`) was never compiled there. Firebox's
+# vendored mio fork adds wasip1 connect/bind, so `TcpSocket` now compiles on
+# `(wasi, p1)` and needs socket2 (the firebox-patched socket2 wasmer-wasi arm,
+# pinned via `[patch.crates-io]` in codex's workspace). Drop `not(target_env="p1")`
+# so the firebox triple pulls socket2 in. RETIREMENT: reverts when mio's wasip1
+# client sockets land upstream (this gate exists because mio's did).
+[target.'cfg(any(not(target_family = "wasm"), target_os = "wasi"))'.dependencies.socket2]
 version = "0.6.3"
 features = ["all"]
 optional = true
@@ -927,6 +940,16 @@ features = ["tokio"]
 
 [target.'cfg(target_os = "wasi")'.dependencies.libc]
 version = "0.2.168"
+optional = true
+
+# FIREBOX process arm (ESV): the wasi `tokio::process` backend
+# (`src/process/wasix.rs`) sets pipe fds nonblocking via the wasi-native
+# `fd_fdstat_set_flags(FDFLAGS_NONBLOCK)` (the same mechanism firebox std uses,
+# not fcntl). mio already pulls `wasi 0.11.x` on this target, so the version
+# unifies in codex's lock. RETIREMENT: drops with the process arm when wasip1
+# `tokio::process` lands upstream.
+[target.'cfg(target_os = "wasi")'.dependencies.wasi]
+version = "0.11.0"
 optional = true
 
 [target."cfg(tokio_unstable)".dependencies.tracing]

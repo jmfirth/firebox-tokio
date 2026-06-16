@@ -364,9 +364,15 @@ impl Builder {
     /// # }
     /// ```
     pub fn enable_all(&mut self) -> &mut Self {
+        // FIREBOX (ESV): the wasi process arm wraps child pipes in PollEvented, so the
+        // io driver must be enabled when `process` is on (even without `net`). Mirror
+        // the `all(unix, feature = "process")` predicate for the firebox wasi triple,
+        // otherwise `#[tokio::main]` builds a runtime with IO disabled and the first
+        // child-pipe `PollEvented::new` panics ("IO is disabled").
         #[cfg(any(
             feature = "net",
             all(unix, feature = "process"),
+            all(target_os = "wasi", target_env = "p1", feature = "process"),
             all(unix, feature = "signal")
         ))]
         self.enable_io();

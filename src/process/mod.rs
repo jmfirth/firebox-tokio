@@ -235,6 +235,13 @@ pub(crate) mod unix {
     pub(crate) use super::imp::*;
 }
 
+// FIREBOX (ESV): the firebox `(wasi, p1)` triple gets a real process backend
+// (`proc_join`-based wait + `poll_oneoff`-backed async pipes). It is NOT `unix`
+// (target_family = "wasm"), so it needs its own `imp` selection. See `wasix.rs`.
+#[path = "wasix.rs"]
+#[cfg(all(target_os = "wasi", target_env = "p1"))]
+mod imp;
+
 #[path = "windows.rs"]
 #[cfg(windows)]
 mod imp;

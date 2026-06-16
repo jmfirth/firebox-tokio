@@ -45,7 +45,15 @@ cfg_net! {
     cfg_not_wasip1! {
         pub use tcp::socket::TcpSocket;
 
+        // FIREBOX net arm (CN8): UDP is NOT backed by firebox's mio wasip1 arm yet
+        // (only TCP connect/bind were added — codex's HTTP/WS client stack is TCP-only).
+        // Keep UDP gated off on the firebox triple even though `cfg_not_wasip1!` is now
+        // a no-op, so `tokio::net::UdpSocket` does not reference a missing mio UdpSocket.
+        // RETIREMENT: drops when the mio wasip1 arm gains UDP (sock_open SOCK_DGRAM +
+        // multicast opts) — see `sys/wasip1/mod.rs` in the mio fork.
+        #[cfg(not(all(target_os = "wasi", target_env = "p1")))]
         mod udp;
+        #[cfg(not(all(target_os = "wasi", target_env = "p1")))]
         #[doc(inline)]
         pub use udp::UdpSocket;
     }

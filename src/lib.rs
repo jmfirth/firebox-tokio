@@ -463,9 +463,18 @@ compile_error! {
     "Tokio requires the platform pointer width to be at least 32 bits"
 }
 
+// FIREBOX (CN8/ESV): the firebox `wasm32-wasmer-wasi` triple (env=p1, a real OS with
+// sockets, a fork/spawn process model, and a `poll_oneoff` reactor) genuinely supports
+// `net` (CN8) and `process` + `rt-multi-thread` (ESV) — unlike `wasm32-unknown-unknown`
+// (a browser). Exclude the firebox wasi triple from the wasm feature-restriction guard
+// so these features build without requiring `--cfg tokio_unstable`. `signal`/`fs`/
+// `io-std` remain unsupported on wasi (no signal reactor / no faithful blocking std-fd
+// async). RETIREMENT: narrows back when upstream tokio recognizes wasip1 as a non-browser
+// target with these capabilities.
 #[cfg(all(
     not(tokio_unstable),
     target_family = "wasm",
+    not(all(target_os = "wasi", target_env = "p1")),
     any(
         feature = "fs",
         feature = "io-std",
@@ -476,6 +485,19 @@ compile_error! {
     )
 ))]
 compile_error!("Only features sync,macros,io-util,rt,time are supported on wasm.");
+
+// FIREBOX (ESV): on the firebox wasi triple, `signal`/`fs`/`io-std` are still
+// unsupported (no signal reactor; std fd async would block the executor). Keep them
+// gated even there, so a misconfiguration fails loudly rather than silently misbehaving.
+#[cfg(all(
+    not(tokio_unstable),
+    target_os = "wasi",
+    target_env = "p1",
+    any(feature = "fs", feature = "io-std", feature = "signal")
+))]
+compile_error!(
+    "On firebox wasm32-wasmer-wasi only sync,macros,io-util,rt,rt-multi-thread,time,net,process are supported."
+);
 
 #[cfg(all(not(tokio_unstable), feature = "io-uring"))]
 compile_error!("The `io-uring` feature requires `--cfg tokio_unstable`.");

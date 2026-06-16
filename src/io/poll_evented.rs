@@ -151,7 +151,13 @@ impl<E: Source> PollEvented<E> {
 }
 
 feature! {
-    #![any(feature = "net", all(unix, feature = "process"))]
+    // FIREBOX (ESV): the wasi process arm wraps child pipes in PollEvented and needs
+    // poll_read/poll_write/poll_write_vectored, exactly like the unix process arm.
+    #![any(
+        feature = "net",
+        all(unix, feature = "process"),
+        all(target_os = "wasi", target_env = "p1", feature = "process")
+    )]
 
     use crate::io::ReadBuf;
     use std::task::{Context, Poll};
