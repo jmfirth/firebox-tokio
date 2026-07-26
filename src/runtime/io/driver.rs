@@ -46,15 +46,16 @@ pub(crate) struct Handle {
 
     /// Used to wake up the reactor from a call to `turn`.
     // FIREBOX (XWJ): firebox's wasip1 mio fork now ships a real cross-thread
-    // `Waker` (a loopback socket-pair self-pipe), so the IO driver can be woken
+    // `Waker` (an anonymous `pipe(2)` self-pipe), so the IO driver can be woken
     // from a foreign OS thread on wasi exactly like every other platform. Without
     // this, `unpark()` was a no-op on wasi and any task woken from a
     // `spawn_blocking`/sqlx/cross-worker thread parked forever (the codex-exec
-    // boot wedge). On wasi the waker is `Option` so a host WITHOUT networking
-    // (the wasip1 waker is a loopback socket pair) degrades gracefully to the old
-    // no-op `unpark()` instead of failing to build the runtime — a no-net guest
-    // can do no cross-thread work anyway. RETIREMENT: this `target_os = "wasi"`
-    // arm retires when upstream mio's wasip1 Waker lands AND firebox tracks it.
+    // boot wedge). On wasi the waker is `Option` purely for build robustness: the
+    // pipe primitive needs no networking and no listener, so creation is not
+    // expected to fail, but if it ever did we degrade to the old no-op `unpark()`
+    // rather than failing to build the whole runtime. RETIREMENT: this
+    // `target_os = "wasi"` arm retires when upstream mio's wasip1 Waker lands AND
+    // firebox tracks it.
     #[cfg(not(target_os = "wasi"))]
     waker: mio::Waker,
     #[cfg(target_os = "wasi")]
@@ -129,11 +130,11 @@ impl Driver {
         let poll = mio::Poll::new()?;
         #[cfg(not(target_os = "wasi"))]
         let waker = mio::Waker::new(poll.registry(), TOKEN_WAKEUP)?;
-        // FIREBOX (XWJ): wasi now has a real mio Waker (loopback self-pipe). Build
-        // it best-effort — if the host has no networking, the waker can't be
-        // created; degrade to `None` (no-op unpark) rather than failing the whole
-        // runtime build. With `--net` (the only mode codex can actually work in)
-        // this always succeeds and makes foreign-thread wakes faithful.
+        // FIREBOX (XWJ): wasi now has a real mio Waker (a `pipe(2)` self-pipe).
+        // Build it best-effort — degrade to `None` (no-op unpark) rather than
+        // failing the whole runtime build if `pipe(2)` ever fails. The pipe needs
+        // no networking, so this succeeds regardless of the `--net` posture and
+        // makes foreign-thread wakes faithful.
         #[cfg(target_os = "wasi")]
         let waker = mio::Waker::new(poll.registry(), TOKEN_WAKEUP).ok();
         let registry = poll.registry().try_clone()?;
@@ -311,7 +312,7 @@ impl Handle {
     /// return immediately.
     pub(crate) fn unpark(&self) {
         // FIREBOX (XWJ): wasi included — the wasip1 mio Waker writes a byte to its
-        // loopback receiver, forcing the worker out of `poll_oneoff`. This is what
+        // pipe read end, forcing the worker out of `poll_oneoff`. This is what
         // makes a foreign-thread wake (spawn_blocking / sqlx / cross-worker) reach
         // the IO-driver-parked worker on wasi.
         #[cfg(not(target_os = "wasi"))]

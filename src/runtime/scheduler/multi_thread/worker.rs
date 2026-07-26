@@ -1455,7 +1455,7 @@ impl Handle {
             self.shared.remotes[index].unpark.unpark(&self.driver);
         } else {
             // FIREBOX (C2G): on wasi the ONLY cross-thread wake primitive is the
-            // IO-driver mio Waker (loopback pipe; the XWJ fix). The "at most one
+            // IO-driver mio Waker (an anonymous `pipe(2)`; the XWJ fix). The "at most one
             // searcher" optimization (`worker_to_notify` returns `None` when a
             // worker is already searching) assumes that a searching worker which
             // then parks will be roused by ANY later readiness on the always-
