@@ -1453,6 +1453,37 @@ impl Handle {
     fn notify_parked_remote(&self) {
         if let Some(index) = self.shared.idle.worker_to_notify(&self.shared) {
             self.shared.remotes[index].unpark.unpark(&self.driver);
+        } else {
+            // FIREBOX (C2G): on wasi the ONLY cross-thread wake primitive is the
+            // IO-driver mio Waker (loopback pipe; the XWJ fix). The "at most one
+            // searcher" optimization (`worker_to_notify` returns `None` when a
+            // worker is already searching) assumes that a searching worker which
+            // then parks will be roused by ANY later readiness on the always-
+            // pollable IO driver. That holds on Linux (eventfd/kqueue), but on
+            // firebox's wasip1 reactor there is a window: the last searcher checks
+            // the inject queue (empty), transitions out of searching, and parks in
+            // `poll_oneoff` with the task's own (possibly infinite) timeout BEFORE
+            // a foreign blocking-pool thread (e.g. the spawn_blocking DNS resolve
+            // that backs `TcpStream::connect`, or a sqlx worker) injects the woken
+            // task. The injecting thread sees a searcher and returns `None`, so no
+            // unpark fires — and the just-parked searcher never re-checks inject
+            // until its own timeout (or never, for a no-timeout await). That is the
+            // residual model-dispatch lost-wake (#C2G): the 1st/2nd websocket
+            // connect succeed, an Nth connect's task is injected into this window
+            // and the worker parks forever on a no-timeout futex.
+            //
+            // Faithful fix: when no worker was selected to notify, still poke the
+            // IO driver directly. `Handle::unpark()` writes one byte to the mio
+            // Waker pipe (idempotent/coalesced — `wake()` treats a full pipe as
+            // success), forcing any worker parked in `poll_oneoff` to return and
+            // re-scan the inject queue. A spurious poke when every worker is busy
+            // is harmless (the byte is drained on the next poll). This restores the
+            // Linux invariant "a remote schedule always reaches a pollable wake".
+            // RETIREMENT: retires with the XWJ mio Waker arm — when upstream
+            // tokio/mio ship a real wasip1 cross-thread Waker AND firebox tracks it
+            // (same retirement criterion as the XWJ `unpark()` arm).
+            #[cfg(target_os = "wasi")]
+            self.driver.unpark();
         }
     }
 

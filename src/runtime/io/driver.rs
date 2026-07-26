@@ -45,9 +45,20 @@ pub(crate) struct Handle {
     synced: Mutex<registration_set::Synced>,
 
     /// Used to wake up the reactor from a call to `turn`.
-    /// Not supported on `Wasi` due to lack of threading support.
+    // FIREBOX (XWJ): firebox's wasip1 mio fork now ships a real cross-thread
+    // `Waker` (a loopback socket-pair self-pipe), so the IO driver can be woken
+    // from a foreign OS thread on wasi exactly like every other platform. Without
+    // this, `unpark()` was a no-op on wasi and any task woken from a
+    // `spawn_blocking`/sqlx/cross-worker thread parked forever (the codex-exec
+    // boot wedge). On wasi the waker is `Option` so a host WITHOUT networking
+    // (the wasip1 waker is a loopback socket pair) degrades gracefully to the old
+    // no-op `unpark()` instead of failing to build the runtime — a no-net guest
+    // can do no cross-thread work anyway. RETIREMENT: this `target_os = "wasi"`
+    // arm retires when upstream mio's wasip1 Waker lands AND firebox tracks it.
     #[cfg(not(target_os = "wasi"))]
     waker: mio::Waker,
+    #[cfg(target_os = "wasi")]
+    waker: Option<mio::Waker>,
 
     pub(crate) metrics: IoDriverMetrics,
 
@@ -118,6 +129,13 @@ impl Driver {
         let poll = mio::Poll::new()?;
         #[cfg(not(target_os = "wasi"))]
         let waker = mio::Waker::new(poll.registry(), TOKEN_WAKEUP)?;
+        // FIREBOX (XWJ): wasi now has a real mio Waker (loopback self-pipe). Build
+        // it best-effort — if the host has no networking, the waker can't be
+        // created; degrade to `None` (no-op unpark) rather than failing the whole
+        // runtime build. With `--net` (the only mode codex can actually work in)
+        // this always succeeds and makes foreign-thread wakes faithful.
+        #[cfg(target_os = "wasi")]
+        let waker = mio::Waker::new(poll.registry(), TOKEN_WAKEUP).ok();
         let registry = poll.registry().try_clone()?;
 
         let driver = Driver {
@@ -132,7 +150,7 @@ impl Driver {
             registry,
             registrations,
             synced: Mutex::new(synced),
-            #[cfg(not(target_os = "wasi"))]
+            // FIREBOX (XWJ): wasi included — real mio Waker now exists.
             waker,
             metrics: IoDriverMetrics::default(),
             #[cfg(all(
@@ -158,11 +176,47 @@ impl Driver {
 
     pub(crate) fn park(&mut self, rt_handle: &driver::Handle) {
         let handle = rt_handle.io();
+        // FIREBOX (C2G): on wasi, cap the otherwise-infinite IO-driver park at a
+        // bounded interval as a liveness safety net. The XWJ mio Waker + the C2G
+        // `notify_parked_remote` poke close the common cross-thread wake paths, but
+        // tokio's multi-thread scheduler + timer driver have residual missed-wakeup
+        // windows that the always-pollable Linux IO driver papers over and a wasip1
+        // `poll_oneoff` reactor does not (observed: codex's Nth websocket-connect
+        // retry parks the dispatch task on a no-timeout futex while the timer driver
+        // picks a far-future next-wake — the `tokio::time::timeout` that should fire
+        // the retry was never re-driven, so the worker would sleep ~indefinitely).
+        // A bounded `max_wait` makes any such lost wake self-heal: the worker
+        // returns from `poll_oneoff` on the cap, re-scans the run/inject queues and
+        // the timer wheel, and resumes the stalled task. 1s is invisible for an
+        // interactive agent yet guarantees forward progress. A spurious wake-up is
+        // exactly what tokio's park loop already tolerates (it re-checks state and
+        // re-parks). RETIREMENT: retires with the XWJ mio Waker + C2G scheduler
+        // arms — when upstream tokio/mio ship a real wasip1 cross-thread Waker that
+        // closes these windows AND firebox tracks it.
+        #[cfg(target_os = "wasi")]
+        {
+            self.turn(handle, Some(std::time::Duration::from_secs(1)));
+            return;
+        }
+        #[cfg(not(target_os = "wasi"))]
         self.turn(handle, None);
     }
 
     pub(crate) fn park_timeout(&mut self, rt_handle: &driver::Handle, duration: Duration) {
         let handle = rt_handle.io();
+        // FIREBOX (C2G): same liveness safety net as `park()`, for the timer-driven
+        // path. When tokio's time driver parks the IO worker it passes the duration
+        // until the *next registered* timer. If a timer registration was lost in a
+        // wasi missed-wakeup window (observed: a `tokio::time::timeout(11.6s)` that
+        // never reached the wheel → the driver parked for the next far-future timer,
+        // ~463s), the worker would sleep far past when it should re-examine the run/
+        // inject queues + timer wheel. Cap the wait at 1s so any such stalled task or
+        // mis-registered timer is re-examined within a bounded interval. The bound
+        // only ever SHORTENS a park (caller's `duration` is the max, never extended),
+        // so timers still fire on time; it just adds a 1s floor on re-checks. Same
+        // retirement criterion as the other C2G/XWJ wasi arms.
+        #[cfg(target_os = "wasi")]
+        let duration = duration.min(std::time::Duration::from_secs(1));
         self.turn(handle, Some(duration));
     }
 
@@ -256,8 +310,16 @@ impl Handle {
     /// blocked in `turn`, then the next call to `turn` will not block and
     /// return immediately.
     pub(crate) fn unpark(&self) {
+        // FIREBOX (XWJ): wasi included — the wasip1 mio Waker writes a byte to its
+        // loopback receiver, forcing the worker out of `poll_oneoff`. This is what
+        // makes a foreign-thread wake (spawn_blocking / sqlx / cross-worker) reach
+        // the IO-driver-parked worker on wasi.
         #[cfg(not(target_os = "wasi"))]
         self.waker.wake().expect("failed to wake I/O driver");
+        #[cfg(target_os = "wasi")]
+        if let Some(waker) = &self.waker {
+            waker.wake().expect("failed to wake I/O driver");
+        }
     }
 
     /// Registers an I/O resource with the reactor for a given `mio::Ready` state.
